@@ -30,9 +30,11 @@ def envelope [body: any] {
 
 # Fetch exactly once, force the bounded body within catch, and return only fixed
 # diagnostics on failure. Valid parsed responses remain private to the caller.
-export def request-provider-review [url: string, headers: record, payload: record, timeout: duration] {
+export def request-provider-review [
+  url: string, headers: record, payload: record, timeout: duration, --require-stop
+] {
   let http = try {
-    http post -e -r -m $timeout -H $headers -t application/json $url $payload
+    http post -e -r --redirect-mode manual -m $timeout -H $headers -t application/json $url $payload
       # Limit the ByteStream BEFORE $in/metadata access materializes its value.
       | first ($MAX_RESPONSE_BYTES + 1)
       | metadata access {|meta|
@@ -63,9 +65,18 @@ export def request-provider-review [url: string, headers: record, payload: recor
   if ($status < 200) or ($status >= 300) { return (failure 'http_status' $status $request_ref $kind) }
   if $kind == 'error' { return (failure 'provider_error' $status $request_ref $kind) }
   if $kind not-in ['chat_completion', 'message'] { return (failure 'response_shape' $status $request_ref $kind) }
+  let finish_reason = try { $parsed | get -o choices.0.finish_reason } catch { null }
+  # InfiStar uses Chat Completions and must report a normal stop. Legacy direct
+  # responses may omit the field, but an explicit abnormal finish always fails.
+  if ($require_stop or $finish_reason != null) and $finish_reason != 'stop' {
+    return (failure 'incomplete_completion' $status $request_ref $kind)
+  }
   let extracted = try {
     let message = $parsed | get -o choices.0.message
-    { message: $message, review: ($message.content? | default ($parsed | get -o message.content)) }
+    let review = if $require_stop { $message.content? } else {
+      $message.content? | default ($parsed | get -o message.content)
+    }
+    { message: $message, review: $review }
   } catch { return (failure 'response_shape' $status $request_ref $kind) }
   let message = $extracted.message
   let review = $extracted.review

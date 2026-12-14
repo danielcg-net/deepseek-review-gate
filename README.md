@@ -21,7 +21,7 @@ steps:
       chat-token: ${{ secrets.DEEPSEEK_API_KEY }}
 ```
 
-For complete public/private workflow examples, partition reconciliation, migration, and rollback, see [consumer integration](docs/consumer-integration.md).
+For workflow examples, opt-in InfiStar routing, partition reconciliation, and rollback, see [consumer integration](docs/consumer-integration.md).
 
 ![Tests](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2Fhustcer%2Fb99391ee59016b17d0befe3331387e89%2Fraw%2Ftest-summary.json&query=%24.total&label=Tests)
 ![Passed](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgist.githubusercontent.com%2Fhustcer%2Fb99391ee59016b17d0befe3331387e89%2Fraw%2Ftest-summary.json&query=%24.passed&label=Passed&color=%2331c654)
@@ -220,10 +220,14 @@ jobs:
 
 | Name                 | Type   | Description                                                                                                                                                           |
 | -------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| chat-token           | String | Required, DeepSeek API Token                                                                                                                                          |
+| provider             | String | Optional, `deepseek` by default. Set `infistar` to select InfiStar. |
+| chat-token           | String | API token required for the direct DeepSeek route. |
+| infistar-token       | String | Separate API token required for the InfiStar route. |
+| infistar-model       | String | Explicit model ID required for the InfiStar route. |
+| infistar-base-url    | String | Optional, `https://infistar.cc/v1` by default. Also accepts `https://infistar.ai/v1`. |
 | model                | String | Optional, The model used for code review, defaults to `deepseek-v4-flash`                                                                                             |
 | base-url             | String | Optional, DeepSeek API Base URL, defaults to `https://api.deepseek.com`                                                                                               |
-| max-length           | Int    | Optional, Maximum length (Unicode width) of the content for review. If the content length exceeds this value, the review will be skipped. Default `0` means no limit. |
+| max-length           | Int    | Optional, Maximum length (Unicode width) of the content for review. If the content exceeds this value, legacy direct review skips and InfiStar fails. Default `0` means no limit. |
 | sys-prompt           | String | Optional, System prompt corresponding to `$sys_prompt` in the payload, default value see note below                                                                   |
 | user-prompt          | String | Optional, User prompt corresponding to `$user_prompt` in the payload, default value see note below                                                                    |
 | temperature          | Number | Optional, The temperature for the model to generate the response, between `0` and `2`. If not set, the temperature parameter is omitted and the provider's default is used                                    |
@@ -388,4 +392,4 @@ Licensed under:
 
 The non-streaming review path checks the HTTP status before accepting review content, rejects error/empty/malformed responses, and bounds response bodies to 8MiB. Failures remain nonzero and include only a fixed stage/envelope, HTTP status when available and an optional fingerprint of a validated request reference. Raw provider bodies, exception details and credentials are not failure diagnostics. In GitHub Actions, debug mode also redacts diffs, prompts and response content. Local console/file review output remains available. A missing review never counts as a clean review; the action does not automatically retry or change models.
 
-Machine reviews request `response_format: {"type":"json_object"}` alongside the JSON prompt, following [DeepSeek's JSON output contract](https://api-docs.deepseek.com/guides/json_mode/). The response still must pass strict JSON and findings validation before any thread reconciliation or successful action output. Invalid machine content exits nonzero with a `machine_review` diagnostic and no raw parser context. Providers that reject JSON output fail closed; console streaming and Markdown file reviews keep their existing request formats.
+Direct DeepSeek machine reviews request `response_format: {"type":"json_object"}` alongside the JSON prompt, following [DeepSeek's JSON output contract](https://api-docs.deepseek.com/guides/json_mode/). The response still must pass strict JSON and findings validation before any thread reconciliation or successful action output. Invalid machine content exits nonzero with a `machine_review` diagnostic and no raw parser context. Providers that reject JSON output fail closed; console streaming and Markdown file reviews keep their existing request formats.

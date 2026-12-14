@@ -29,6 +29,7 @@ use std-rfc/kv *
 use diff.nu [get-diff, apply-file-filters]
 use review-proof.nu [expected-review-binding, fetch-immutable-review-source, read-review-binding, immutable-review-evidence]
 use provider-response.nu [request-provider-review]
+use provider-route.nu [select-review-route, review-provider-payload]
 use review-threads.nu [parse-machine-findings, reconcile-machine-review-threads, serialize-active-fingerprints]
 use common.nu [
   ECODE, NO_TOKEN_TIP, hr-line, is-installed, windows?, mac?,
@@ -145,6 +146,10 @@ export def --env deepseek-review [
   --temperature(-T): float, # Temperature for the model, between `0` and `2`, omitted and provider default is used when not set
   --comment: string,       # Additional comment text from a PR comment mention trigger
   --request-timeout(-R): duration, # Max time to wait for a single DeepSeek API response before failing; default 15min
+  --provider: string = 'deepseek', # Provider selected by the trusted action configuration
+  --infistar-token: string = '',
+  --infistar-model: string = '',
+  --infistar-base-url: string = 'https://infistar.cc/v1',
   --expected-head-sha: string = '', # Opt-in immutable action review; both refs required
   --expected-base-sha: string = '',
 ]: nothing -> nothing {
@@ -155,11 +160,17 @@ export def --env deepseek-review [
   let is_action = ($env.GITHUB_ACTIONS? == 'true')
   let token = $token | default $env.CHAT_TOKEN?
   let repo = $repo | default $env.DEFAULT_GITHUB_REPO?
-  let CHAT_HEADER = { Authorization: $'Bearer ($token)' }
   let stream = if $is_action or $write_file { false } else { true }
   let model = $model | default $env.CHAT_MODEL? | default $DEFAULT_OPTIONS.MODEL
   let base_url = $base_url | default $env.BASE_URL? | default $DEFAULT_OPTIONS.BASE_URL
   let url = $chat_url | default $env.CHAT_URL? | default $'($base_url)/chat/completions'
+  let route = select-review-route $provider { url: $url, model: $model, token: $token } {
+    base_url: $infistar_base_url, model: $infistar_model, token: $infistar_token
+  }
+  let url = $route.url
+  let model = $route.model
+  let token = $route.token
+  let CHAT_HEADER = { Authorization: $'Bearer ($token)' }
   let max_length = try { $max_length | default ($env.MAX_LENGTH? | default 0 | into int) } catch { 0 }
   # temperature is only set when explicitly specified via flag / TEMPERATURE env / config.yml,
   # otherwise the payload omits the field and the provider's default applies
@@ -189,6 +200,9 @@ export def --env deepseek-review [
   if $binding != null and (not $is_action or $max_length != 0) {
     error make { msg: 'Immutable review requires action mode and max-length: 0.' }
   }
+  if $provider == 'infistar' and not $is_action {
+    error make { msg: 'InfiStar requires the GitHub Action review path.' }
+  }
   if $binding != null and ($token | is-empty) {
     error make { msg: 'Immutable review requires a provider token.' }
   }
@@ -200,9 +214,9 @@ export def --env deepseek-review [
 
   validate-token $token --pr-number $pr_number --repo $repo
   let hint = if not $is_action and ($pr_number | is-empty) {
-    $'🚀 Initiate the code review by DeepSeek AI for local changes ...'
+    $'🚀 Initiate the code review using ($provider) for local changes ...'
   } else {
-    $'🚀 Initiate the code review by DeepSeek AI for PR (ansi g)#($pr_number)(ansi reset) in (ansi g)($repo)(ansi reset) ...'
+    $'🚀 Initiate the code review using ($provider) for PR (ansi g)#($pr_number)(ansi reset) in (ansi g)($repo)(ansi reset) ...'
   }
   print $hint; print -n (char nl)
   if ($pr_number | is-empty) {
@@ -226,6 +240,9 @@ export def --env deepseek-review [
   }
   let length = $content | str stats | get unicode-width
   if ($max_length != 0) and ($length > $max_length) {
+    if $provider == 'infistar' {
+      error make { msg: 'The selected diff exceeds max-length. InfiStar review requires the complete selected diff.' }
+    }
     print $'(char nl)(ansi r)The content length ($length) exceeds the maximum limit ($max_length), review skipped.(ansi reset)'
     exit $ECODE.SUCCESS
   }
@@ -244,17 +261,7 @@ export def --env deepseek-review [
   } else {
     $"($user_prompt):\n($content)"
   }
-  let payload = {
-    model: $model,
-    stream: $stream,
-    messages: [
-      { role: 'system', content: $sys_prompt },
-      { role: 'user', content: $user_content }
-    ],
-    thinking: { type: 'disabled' }
-  }
-  let payload = if $temperature == null { $payload } else { $payload | insert temperature $temperature }
-  let payload = if $is_action { $payload | insert response_format { type: 'json_object' } } else { $payload }
+  let payload = review-provider-payload $provider $model $stream $sys_prompt $user_content $temperature --machine=$is_action
   if $debug and not $is_action { print $'(char nl)Code Changes:'; hr-line; print $content }
   if $debug and $is_action { print 'Action debug: request and response content are redacted.' }
   print $'(char nl)Waiting for response from (ansi g)($url)(ansi reset), request-timeout: (ansi g)($request_timeout)(ansi reset) ...'
@@ -264,12 +271,12 @@ export def --env deepseek-review [
   }
 
   let request_start = date now
-  let outcome = request-provider-review $url $CHAT_HEADER $payload $request_timeout
+  let outcome = request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop=($provider == 'infistar')
   if not $outcome.ok {
     if $outcome.diagnostic.stage == 'transport' {
-      print 'DeepSeek API request failed or timed out; safe diagnostics:'
+      print $'Review API request failed or timed out via ($provider); safe diagnostics:'
     } else {
-      print 'DeepSeek review response rejected; safe diagnostics:'
+      print $'Review response rejected via ($provider); safe diagnostics:'
     }
     $outcome.diagnostic | to json --raw | print
     exit $ECODE.SERVER_ERROR
@@ -291,7 +298,7 @@ export def --env deepseek-review [
       # private response excerpts. Discard it as data before emitting diagnostics.
       let machine = try { { findings: (parse-machine-findings $review) } } catch { null }
       if $machine == null {
-        print 'DeepSeek machine review rejected; safe diagnostics:'
+        print $'Machine review rejected via ($provider); safe diagnostics:'
         $outcome.diagnostic | update stage 'machine_review' | to json --raw | print
         exit $ECODE.SERVER_ERROR
       }
@@ -395,7 +402,7 @@ def streaming-output [
   # `http post` call misses that case entirely.
   try {
     for line in (
-      http post -e -m $request_timeout -H $headers -t application/json $url $payload
+      http post -e --redirect-mode error -m $request_timeout -H $headers -t application/json $url $payload
         | tee {
             let res = $in
             let type = $res | describe

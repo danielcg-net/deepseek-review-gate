@@ -55,7 +55,13 @@ def 'action：every declared input is consumed by the composite step' [] {
 @test
 def 'action：required inputs and branding stay declared' [] {
   let action = open action.yaml
-  assert equal $action.inputs.chat-token.required true
+  # Credentials are required at runtime for the selected provider.
+  assert equal $action.inputs.provider.default 'deepseek'
+  assert equal $action.inputs.chat-token.required false
+  assert equal $action.inputs.infistar-token.required false
+  let step_env = $action.runs.steps.1.env
+  assert ($step_env.CHAT_TOKEN_INPUT | str contains "inputs.provider == 'deepseek' && inputs.chat-token")
+  assert ($step_env.INFISTAR_TOKEN_INPUT | str contains "inputs.provider == 'infistar' && inputs.infistar-token")
   # `runs.using` must stay composite: the shell steps below assume it.
   assert equal $action.runs.using 'composite'
   # Every step that runs Nu code needs the shell to be nu.

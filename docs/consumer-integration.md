@@ -1,6 +1,6 @@
 # Consumer integration
 
-This guide applies to release `v1.21.0-bizyeet.7`, commit `2ebad6fd0146171a495fe45e30a813d3a08b87c4`. Pin the commit SHA in every consuming workflow; release tags are documentation, not a supply-chain pin.
+The runnable DeepSeek examples below use release `v1.21.0-bizyeet.7`, commit `2ebad6fd0146171a495fe45e30a813d3a08b87c4`. Pin a tested commit SHA in every consuming workflow.
 
 ## Security boundary
 
@@ -96,6 +96,41 @@ candidate changes, and preserve required checks and unresolved-thread gates.
 Do not infer review coverage from a PR label, a prior check name, or a hash
 without its authenticated production context. This action uploads no artifacts
 and grants no queue exception.
+
+## InfiStar (opt-in)
+
+Set the provider, endpoint, model, credentials, and prompts in trusted workflow
+configuration. Send only published, non-sensitive diff and prompt content you
+are authorized to share with InfiStar. InfiStar instructs users to keep unpublished code out of inputs.
+[InfiStar user agreement, section 7](https://infistar.cc/user-agreement)
+
+In the same-repository `pull_request` workflow above, pin a tested commit
+that contains the InfiStar inputs, then set:
+
+```yaml
+        with:
+          provider: infistar
+          infistar-token: ${{ secrets.INFISTAR_TOKEN }}
+          infistar-model: gpt-6.3-astra
+          infistar-base-url: https://infistar.cc/v1
+          github-token: ${{ github.token }}
+          expected-head-sha: ${{ github.event.pull_request.head.sha }}
+          expected-base-sha: ${{ github.event.pull_request.base.sha }}
+          max-length: '0'
+```
+
+`infistar-model` requires an explicit Chat Completions model ID. InfiStar
+applies its account-side model routing. The approved HTTPS bases are
+`https://infistar.cc/v1` (default) and `https://infistar.ai/v1`. Each route uses
+its own credential. The action fails on redirects, timeouts, provider errors,
+incomplete completions, invalid findings, and a selected diff that exceeds a
+configured size limit. InfiStar uses the same JSON prompt, strict parser,
+changed-line anchors, and reconciliation as the direct review route.
+
+To return to direct DeepSeek, remove the InfiStar inputs and omit `provider`
+(or set `provider: deepseek`). Supply `chat-token` from `DEEPSEEK_API_KEY`.
+Keep both SHA inputs for immutable review. Provider failures never trigger an
+automatic switch.
 
 ## Partitioned reviews
 

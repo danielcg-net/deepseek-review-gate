@@ -15,9 +15,23 @@ branding:
   color: 'purple'
 
 inputs:
+  provider:
+    required: false
+    default: 'deepseek'
+    description: 'Select deepseek or opt in to infistar from trusted workflow configuration.'
   chat-token:
-    required: true
-    description: 'Your DeepSeek API token.'
+    required: false
+    description: 'Your API token for the default direct DeepSeek route.'
+  infistar-token:
+    required: false
+    description: 'Your separate InfiStar API token, used only when provider is infistar.'
+  infistar-model:
+    required: false
+    description: 'The explicit Chat Completions model ID for the InfiStar route.'
+  infistar-base-url:
+    required: false
+    default: 'https://infistar.cc/v1'
+    description: 'The approved InfiStar API base, https://infistar.ai/v1 or https://infistar.cc/v1.'
   max-length:
     default: 0
     required: false
@@ -37,9 +51,8 @@ inputs:
     required: false
     default: '15min'
     description: >-
-      Max time to wait for a single DeepSeek API response before failing, e.g.
-      '15min' or '900sec'. Without this, an unresponsive provider hangs
-      silently until the CI job's own timeout kills it with no diagnostics.
+      Max time to wait for a single provider API response before failing,
+      e.g. '15min' or '900sec'.
   sys-prompt:
     required: false
     default: 'You are a professional code review assistant responsible for analyzing code changes in GitHub Pull Requests. Identify potential issues such as code style violations, logical errors, security vulnerabilities, and provide improvement suggestions. Clearly list the problems and recommendations in a concise manner.'
@@ -113,7 +126,11 @@ runs:
       shell: nu {0}
       env:
         WATCH_MENTION: ${{ inputs.watch-mention }}
-        CHAT_TOKEN_INPUT: ${{ inputs.chat-token }}
+        PROVIDER_INPUT: ${{ inputs.provider }}
+        CHAT_TOKEN_INPUT: ${{ inputs.provider == 'deepseek' && inputs.chat-token || '' }}
+        INFISTAR_TOKEN_INPUT: "${{ inputs.provider == 'infistar' && inputs.infistar-token || '' }}"
+        INFISTAR_MODEL_INPUT: "${{ inputs.infistar-model }}"
+        INFISTAR_BASE_URL_INPUT: "${{ inputs.infistar-base-url }}"
         MODEL_INPUT: ${{ inputs.model }}
         BASE_URL_INPUT: ${{ inputs.base-url }}
         SYS_PROMPT_INPUT: ${{ inputs.sys-prompt }}
@@ -134,6 +151,9 @@ runs:
         EXPECTED_BASE_SHA_INPUT: ${{ inputs.expected-base-sha }}
       run: |
         let event = (open $env.GITHUB_EVENT_PATH)
+        if $env.PROVIDER_INPUT not-in ['deepseek', 'infistar'] {
+          error make { msg: 'Unknown review provider. Use deepseek or infistar.' }
+        }
         let immutable = ($env.EXPECTED_HEAD_SHA_INPUT | is-not-empty) or ($env.EXPECTED_BASE_SHA_INPUT | is-not-empty)
         if $immutable and $env.GITHUB_EVENT_NAME != 'pull_request' {
           error make { msg: 'Immutable review requires a pull_request event.' }
@@ -188,6 +208,10 @@ runs:
           use review.nu *
           (
             deepseek-review $env.CHAT_TOKEN_INPUT
+              --provider $env.PROVIDER_INPUT
+              --infistar-token $env.INFISTAR_TOKEN_INPUT
+              --infistar-model $env.INFISTAR_MODEL_INPUT
+              --infistar-base-url $env.INFISTAR_BASE_URL_INPUT
               --model $env.MODEL_INPUT
               --repo $env.REPO_INPUT
               --pr-number $env.PR_NUMBER_INPUT

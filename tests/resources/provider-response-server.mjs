@@ -4,11 +4,19 @@ import { writeFileSync, renameSync } from 'node:fs';
 const [mode, observation] = process.argv.slice(2);
 const secret = 'PRIVATE_PROVIDER_BODY_SENTINEL';
 let count = 0;
+const redirectTarget = createServer((_req, res) => {
+  writeFileSync(observation + '.redirected', 'true');
+  res.end();
+});
 const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const p = JSON.parse(Buffer.concat(chunks));
   const observed = { count: ++count, auth: req.headers.authorization === 'Bearer sk-mock-token', model: p.model === 'deepseek-v4-pro', stream: p.stream === false, temperature: p.temperature === 0, thinking: p.thinking?.type === 'disabled', responseBytesWritten: 0, advertisedResponseBytes: null, responseClosed: false };
+  observed.infistarAuth = req.headers.authorization === 'Bearer sk-infistar-mock';
+  observed.infistarModel = p.model === 'gpt-6.3-astra';
+  observed.thinkingAbsent = !Object.hasOwn(p, 'thinking');
+  observed.completeDiff = p.messages?.some(message => message.content.includes('+PRIVATE_DIFF_PROMPT_SENTINEL')) === true;
   observed.jsonOutput = JSON.stringify(p.response_format) === JSON.stringify({ type: 'json_object' });
   observed.responseFormatAbsent = !Object.hasOwn(p, 'response_format');
   observed.jsonPrompt = p.messages?.some(message => /json/i.test(message.content) && message.content.includes('{"findings":[]}')) === true;
@@ -26,6 +34,17 @@ const server = createServer(async (req, res) => {
   const headers = { 'content-type': 'application/json', 'x-request-id': 'safe_Ref-123', 'set-cookie': secret };
   if (/^http\d+$/.test(mode)) { status = Number(mode.slice(4)); body = { error: { message: secret, type: secret, code: secret } }; }
   if (mode === 'http503-completion') status = 503;
+  if (mode === 'cross-origin-redirect') {
+    status = 307;
+    headers.location = 'http://127.0.0.1:' + redirectTarget.address().port + '/alternate';
+  }
+  if (mode === 'normal-stop') body.choices[0].finish_reason = 'stop';
+  if (mode === 'length-stop') body.choices[0].finish_reason = 'length';
+  if (mode === 'unsafe-stop') body.choices[0].finish_reason = secret;
+  if (mode === 'malformed-review-stop') {
+    body.choices[0].finish_reason = 'stop';
+    body.choices[0].message.content = secret;
+  }
   if (mode === 'provider-error') body = { error: { message: secret } };
   if (mode === 'empty-choices') body = { choices: [] };
   if (mode === 'null-content') body = { choices: [{ message: { content: null } }] };
@@ -63,5 +82,12 @@ const server = createServer(async (req, res) => {
   }
   res.writeHead(status, { ...headers, 'content-length': bytes.length }); res.end(bytes);
 });
-server.listen(0, '127.0.0.1', () => console.log(`PORT=${server.address().port}`));
-setTimeout(() => { server.closeAllConnections(); server.close(); }, 15000).unref();
+const listen = () => server.listen(0, '127.0.0.1', () => console.log('PORT=' + server.address().port));
+if (mode === 'cross-origin-redirect') redirectTarget.listen(0, '127.0.0.1', listen);
+else listen();
+setTimeout(() => {
+  server.closeAllConnections();
+  server.close();
+  redirectTarget.closeAllConnections();
+  redirectTarget.close();
+}, 15000).unref();

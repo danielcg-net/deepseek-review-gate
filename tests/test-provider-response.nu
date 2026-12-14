@@ -10,8 +10,9 @@ def setup [] { let dir = $nu.temp-dir | path join $'provider-response-(random ch
 def teardown [] { rm -rf $in.dir }
 
 def start [dir: string, mode: string] {
-  let log = $dir | path join $'($mode).log'
-  let observation = $dir | path join $'($mode).json'
+  let name = $'($mode)-(random chars -l 8)'
+  let log = $dir | path join $'($name).log'
+  let observation = $dir | path join $'($name).json'
   let job = job spawn { ^node tests/resources/provider-response-server.mjs $mode $observation out+err> $log }
   for _ in 1..100 {
     sleep 50ms
@@ -36,7 +37,7 @@ def cli [dir: string, port: string, action: bool, debug: bool] {
 }
 def safe [result: record] {
   let text = $'($result.stdout)(char nl)($result.stderr)' | ansi strip
-  for value in [$SECRET, 'sk-mock-token', 'safe_Ref-123', 'set-cookie'] { assert equal ($text | str contains $value) false }
+  for value in [$SECRET, 'sk-mock-token', 'sk-infistar-mock', 'safe_Ref-123', 'set-cookie'] { assert equal ($text | str contains $value) false }
   $text
 }
 def diagnostic [result: record] { safe $result | lines | where {|line| $line | str starts-with '{"stage":' } | last | from json }
@@ -167,5 +168,88 @@ def 'Request references are hashes or absent and unchanged strict parser accepts
     assert equal $parsed.diagnostic.request_ref (if $mode == 'success' { 'safe_Ref-123' | hash sha256 } else { null })
     safe $r | ignore
     wire $m
+  }
+}
+
+@test
+def 'Routes select their own model and credential and reject unapproved configuration' [] {
+  use ../nu/provider-route.nu [select-review-route]
+  let direct = { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-v4-flash', token: 'direct-fixture' }
+  let infistar = { base_url: 'https://infistar.ai/v1', model: 'gpt-6.3-astra', token: 'infistar-fixture' }
+  assert equal (select-review-route deepseek $direct $infistar) $direct
+  for base in ['https://infistar.ai/v1', 'https://infistar.cc/v1'] {
+    assert equal (select-review-route infistar $direct ($infistar | update base_url $base)) {
+      url: $'($base)/chat/completions', model: 'gpt-6.3-astra', token: 'infistar-fixture'
+    }
+  }
+  for bad in ['http://infistar.ai/v1', 'https://infistar.ai.evil.invalid/v1', 'https://infistar.ai@evil.invalid/v1', 'https://infistar.ai/v1?redirect=evil', 'https://infistar.ai:444/v1'] {
+    let result = try { select-review-route infistar $direct ($infistar | update base_url $bad) } catch { null }
+    assert equal $result null
+  }
+  for field in [model token] {
+    let result = try { select-review-route infistar $direct ($infistar | update $field '') } catch { null }
+    assert equal $result null
+  }
+  let direct_to_infistar = try {
+    select-review-route deepseek ($direct | update url 'https://INFISTAR.AI./v1/chat/completions') $infistar
+  } catch { null }
+  assert equal $direct_to_infistar null
+  let unknown = try { select-review-route unrecognized $direct $infistar } catch { null }
+  assert equal $unknown null
+}
+
+@test
+def 'Direct DeepSeek rejects a cross-origin redirect without following it' [] {
+  let ctx = $in
+  let m = start $ctx.dir cross-origin-redirect
+  let r = cli $ctx.dir $m.port true true
+  job kill $m.job
+  assert equal $r.exit_code 3
+  assert equal (diagnostic $r).http_status 307
+  assert equal (diagnostic $r).stage 'http_status'
+  assert equal ($'($m.observation).redirected' | path exists) false
+  wire $m
+}
+
+@test
+def 'InfiStar routes use the common non-streaming request and strict findings parser' [] {
+  let ctx = $in
+  for case in [
+    { mode: normal-stop, stage: complete },
+    { mode: success, stage: incomplete_completion },
+    { mode: length-stop, stage: incomplete_completion },
+    { mode: unsafe-stop, stage: incomplete_completion },
+    { mode: malformed-review-stop, stage: machine_review },
+    { mode: http429, stage: http_status },
+    { mode: provider-error, stage: provider_error },
+    { mode: cross-origin-redirect, stage: http_status },
+    { mode: hang, stage: transport },
+  ] {
+    let m = start $ctx.dir $case.mode
+    # Exercise the production route and wire payload against loopback only.
+    let r = ^$nu.current-exe -n -c $"
+      use nu/provider-route.nu [select-review-route, review-provider-payload]
+      use nu/provider-response.nu [request-provider-review]
+      use nu/review-threads.nu [parse-machine-findings]
+      let route = select-review-route infistar {token: sk-mock-token} {
+        base_url: 'https://infistar.ai/v1', model: 'gpt-6.3-astra', token: sk-infistar-mock
+      }
+      let payload = review-provider-payload infistar $route.model false 'Return JSON {\"findings\":[]}' '+($INPUT_SECRET)' null --machine
+      let headers = {Authorization: \([$route.token] | prepend Bearer | str join ' '\)}
+      let response = request-provider-review 'http://127.0.0.1:($m.port)/chat' $headers $payload 500ms --require-stop
+      if not $response.ok { $response.diagnostic | to json --raw | print; exit 3 }
+      let machine = try { {findings: \(parse-machine-findings $response.review\)} } catch { null }
+      if $machine == null { $response.diagnostic | update stage machine_review | to json --raw | print; exit 3 }
+      $response.diagnostic | to json --raw
+    " | complete
+    job kill $m.job
+    assert equal $r.exit_code (if $case.stage == 'complete' { 0 } else { 3 })
+    assert equal (diagnostic $r).stage $case.stage
+    assert equal (safe $r | str contains $INPUT_SECRET) false
+    assert equal ($'($m.observation).redirected' | path exists) false
+    assert equal (open $m.observation | select count auth infistarAuth infistarModel stream completeDiff thinkingAbsent responseFormatAbsent jsonPrompt) {
+      count: 1, auth: false, infistarAuth: true, infistarModel: true, stream: true, completeDiff: true,
+      thinkingAbsent: true, responseFormatAbsent: true, jsonPrompt: true
+    }
   }
 }
