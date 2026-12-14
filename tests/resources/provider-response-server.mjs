@@ -1,7 +1,9 @@
 // Local synthetic provider; persist only safe request booleans, never request data.
 import { createServer } from 'node:http';
 import { writeFileSync, renameSync } from 'node:fs';
-const [mode, observation] = process.argv.slice(2);
+const [fixture, observation] = process.argv.slice(2);
+const utf8 = fixture.startsWith('charset-');
+const mode = utf8 ? fixture.slice('charset-'.length) : fixture;
 const secret = 'PRIVATE_PROVIDER_BODY_SENTINEL';
 let count = 0;
 const redirectTarget = createServer((_req, res) => {
@@ -31,7 +33,7 @@ const server = createServer(async (req, res) => {
   if (mode === 'hang') return;
   let status = 200;
   let body = { choices: [{ message: { content: '{"findings":[]}', reasoning_content: 'SYNTHETIC_REASONING' } }], usage: { total_tokens: 12 } };
-  const headers = { 'content-type': 'application/json', 'x-request-id': 'safe_Ref-123', 'set-cookie': secret };
+  const headers = { 'content-type': utf8 ? 'application/json; charset=utf-8' : 'application/json', 'x-request-id': 'safe_Ref-123', 'set-cookie': secret };
   if (/^http\d+$/.test(mode)) { status = Number(mode.slice(4)); body = { error: { message: secret, type: secret, code: secret } }; }
   if (mode === 'http503-completion') status = 503;
   if (mode === 'cross-origin-redirect') {

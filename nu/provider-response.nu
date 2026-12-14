@@ -35,7 +35,9 @@ export def request-provider-review [
 ] {
   let http = try {
     http post -e -r --redirect-mode manual -m $timeout -H $headers -t application/json $url $payload
-      # Limit the ByteStream BEFORE $in/metadata access materializes its value.
+      # A UTF-8 charset marks the response as a string ByteStream. Retag it
+      # lazily, preserving metadata, then cap bytes before materializing $in.
+      | into binary
       | first ($MAX_RESPONSE_BYTES + 1)
       | metadata access {|meta|
           let body = $in
