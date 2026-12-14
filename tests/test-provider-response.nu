@@ -101,9 +101,9 @@ def 'Empty malformed nonJSON invalidUTF8 and truncated responses stay private' [
 @test
 def 'Noheader and midbody timeout and oversized streams are bounded in actual CLI' [] {
   let ctx = $in
-  for mode in ['hang', 'midbody-hang', 'oversize', 'slow-oversize'] {
+  for mode in ['hang', 'midbody-hang', 'oversize', 'slow-oversize', 'charset-slow-oversize'] {
     let m = start $ctx.dir $mode; let began = date now; let r = cli $ctx.dir $m.port false false; let elapsed = (date now) - $began
-    if $mode == 'slow-oversize' {
+    if $mode in ['slow-oversize', 'charset-slow-oversize'] {
       # Wait for server close metadata BEFORE killing it. Reading the complete
       # advertised body and rejecting afterward must fail this regression.
       for _ in 1..100 {
@@ -216,6 +216,10 @@ def 'InfiStar routes use the common non-streaming request and strict findings pa
   let ctx = $in
   for case in [
     { mode: normal-stop, stage: complete },
+    { mode: charset-normal-stop, stage: complete },
+    { mode: charset-http429, stage: http_status },
+    { mode: charset-invalid-utf8, stage: decode },
+    { mode: charset-malformed-review-stop, stage: machine_review },
     { mode: success, stage: incomplete_completion },
     { mode: length-stop, stage: incomplete_completion },
     { mode: unsafe-stop, stage: incomplete_completion },
@@ -244,7 +248,12 @@ def 'InfiStar routes use the common non-streaming request and strict findings pa
     " | complete
     job kill $m.job
     assert equal $r.exit_code (if $case.stage == 'complete' { 0 } else { 3 })
-    assert equal (diagnostic $r).stage $case.stage
+    let d = diagnostic $r
+    assert equal $d.stage $case.stage
+    if ($case.mode | str starts-with 'charset-') {
+      assert equal $d.http_status (if $case.mode == 'charset-http429' { 429 } else { 200 })
+      assert equal $d.request_ref ('safe_Ref-123' | hash sha256)
+    }
     assert equal (safe $r | str contains $INPUT_SECRET) false
     assert equal ($'($m.observation).redirected' | path exists) false
     assert equal (open $m.observation | select count auth infistarAuth infistarModel stream completeDiff thinkingAbsent responseFormatAbsent jsonPrompt) {
