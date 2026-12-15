@@ -221,10 +221,11 @@ jobs:
 | Name                 | Type   | Description                                                                                                                                                           |
 | -------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | provider             | String | Optional, `deepseek` by default. Set `infistar` to select InfiStar. |
-| chat-token           | String | API token required for the direct DeepSeek route. |
+| chat-token           | String | API token required for direct DeepSeek review or opt-in InfiStar recovery. |
 | infistar-token       | String | Separate API token required for the InfiStar route. |
 | infistar-model       | String | Explicit model ID required for the InfiStar route. |
 | infistar-base-url    | String | Optional, `https://infistar.cc/v1` by default. Also accepts `https://infistar.ai/v1`. |
+| infistar-recovery    | String | Optional, `false` by default. Set `true` with InfiStar and a separate direct `chat-token` to enable transient failure recovery. |
 | model                | String | Optional, The model used for code review, defaults to `deepseek-v4-flash`                                                                                             |
 | base-url             | String | Optional, DeepSeek API Base URL, defaults to `https://api.deepseek.com`                                                                                               |
 | max-length           | Int    | Optional, Maximum length (Unicode width) of the content for review. If the content exceeds this value, legacy direct review skips and InfiStar fails. Default `0` means no limit. |

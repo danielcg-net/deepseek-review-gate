@@ -27,6 +27,15 @@ export def select-review-route [provider: string, deepseek: record, infistar: re
   }
 }
 
+# Recovery always uses the original DeepSeek service and its own explicit token.
+export def direct-recovery-route [direct_token: any, infistar_token: string] {
+  let direct = $direct_token | default '' | str trim
+  if ($direct | is-empty) or ($direct == ($infistar_token | str trim)) {
+    error make { msg: 'InfiStar recovery requires a distinct direct DeepSeek token.' }
+  }
+  { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-v4-pro', token: $direct }
+}
+
 export def review-provider-payload [
   provider: string, model: string, stream: bool, system: string, user: string, temperature: any, --machine
 ] {

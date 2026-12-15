@@ -262,3 +262,101 @@ def 'InfiStar routes use the common non-streaming request and strict findings pa
     }
   }
 }
+
+def outcome-failure [stage: string, status: any, retryable_transport: bool = false] {
+  { ok: false, retryable_transport: $retryable_transport, diagnostic: {stage: $stage, http_status: $status} }
+}
+
+def simulate-recovery [dir: string, outcomes: list] {
+  use ../nu/provider-response.nu [request-infistar-with-recovery]
+  let calls = $dir | path join 'recovery-calls'
+  '[]' | save --force $calls
+  let outcome = request-infistar-with-recovery {|provider|
+    let seen = open --raw $calls | from json
+    let attempt = $seen | where {|call| $call in ['infistar', 'deepseek'] } | length
+    $seen | append $provider | to json --raw | save --force $calls
+    $outcomes | get $attempt
+  } {|delay|
+    open --raw $calls | from json | append ($delay | into string) | to json --raw | save --force $calls
+  }
+  { result: $outcome, calls: (open --raw $calls | from json) }
+}
+
+@test
+def 'Transient recovery waits exactly once and selects exactly one response' [] {
+  let ctx = $in
+  let valid = {ok: true, review: '{"findings":[]}'}
+  let unavailable = outcome-failure 'http_status' 503
+  for code in [408 429 500 502 503 504] {
+    let first = outcome-failure 'http_status' $code
+    let recovered = simulate-recovery $ctx.dir [$first $unavailable $valid]
+    assert equal $recovered.calls [infistar '30sec' infistar deepseek]
+    assert equal $recovered.result {provider: deepseek, outcome: $valid}
+  }
+  let network = outcome-failure transport null true
+  let retried = simulate-recovery $ctx.dir [$network $valid]
+  assert equal $retried.calls [infistar '30sec' infistar]
+  assert equal $retried.result {provider: infistar, outcome: $valid}
+
+  let exhausted = simulate-recovery $ctx.dir [$network $unavailable $unavailable]
+  assert equal $exhausted.calls [infistar '30sec' infistar deepseek]
+  assert equal $exhausted.result {provider: deepseek, outcome: $unavailable}
+}
+
+@test
+def 'Permanent errors and successful provider responses never trigger fallback' [] {
+  let ctx = $in
+  let unavailable = outcome-failure 'http_status' 503
+  let terminal_outcomes = [
+    (outcome-failure http_status 307)
+    (outcome-failure http_status 400)
+    (outcome-failure http_status 401)
+    (outcome-failure http_status 403)
+    (outcome-failure http_status 501)
+    (outcome-failure transport null)
+    (outcome-failure provider_error 200)
+    (outcome-failure incomplete_completion 200)
+    (outcome-failure response_shape 200)
+    (outcome-failure body_limit 503)
+    {ok: true, review: 'invalid machine JSON'}
+    {ok: true, review: '{"findings":[{"severity":"warning","path":"example.js","line":1,"rule":"missing-check","message":"Add validation."}]}'}
+  ]
+  for terminal in $terminal_outcomes {
+    let first = simulate-recovery $ctx.dir [$terminal]
+    assert equal $first.calls [infistar]
+    assert equal $first.result {provider: infistar, outcome: $terminal}
+    let second = simulate-recovery $ctx.dir [$unavailable $terminal]
+    assert equal $second.calls [infistar '30sec' infistar]
+    assert equal $second.result {provider: infistar, outcome: $terminal}
+  }
+}
+
+@test
+def 'The direct recovery route uses the fixed model and endpoint with a distinct token' [] {
+  use ../nu/provider-route.nu [direct-recovery-route]
+  assert equal (direct-recovery-route 'direct-secret' 'primary-secret') {
+    url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-v4-pro', token: 'direct-secret'
+  }
+  for invalid in [null '' '  ' primary-secret ' primary-secret '] {
+    let error = try { direct-recovery-route $invalid 'primary-secret' | ignore; null } catch {|err| $err.msg }
+    assert equal $error 'InfiStar recovery requires a distinct direct DeepSeek token.'
+  }
+}
+
+@test
+def 'Real transport outcomes classify typed timeouts and leave bad URLs terminal' [] {
+  use ../nu/provider-response.nu [request-provider-review]
+  let ctx = $in
+  for mode in [hang midbody-hang] {
+    let mock = start $ctx.dir $mode
+    let outcome = request-provider-review $'http://127.0.0.1:($mock.port)/chat' {} {} 500ms
+    job kill $mock.job
+    assert equal $outcome.ok false
+    assert equal $outcome.diagnostic.stage 'transport'
+    assert equal $outcome.retryable_transport true
+  }
+  let invalid = request-provider-review 'not-a-url' {} {} 500ms
+  assert equal $invalid.ok false
+  assert equal $invalid.diagnostic.stage 'transport'
+  assert equal $invalid.retryable_transport false
+}
