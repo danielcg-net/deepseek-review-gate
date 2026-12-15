@@ -63,7 +63,6 @@ def 'action：required inputs and branding stay declared' [] {
   assert equal $action.inputs.infistar-recovery.default 'false'
   assert ($step_env.CHAT_TOKEN_INPUT | str contains "inputs.provider == 'deepseek' || (inputs.provider == 'infistar' && inputs.infistar-recovery == 'true')")
   assert ($step_env.CHAT_TOKEN_INPUT | str contains "&& inputs.chat-token")
-  assert ($action.runs.steps.1.run | str contains "--infistar-recovery=($env.INFISTAR_RECOVERY_INPUT == 'true')")
   assert ($step_env.INFISTAR_TOKEN_INPUT | str contains "inputs.provider == 'infistar' && inputs.infistar-token")
   # `runs.using` must stay composite: the shell steps below assume it.
   assert equal $action.runs.using 'composite'
@@ -80,6 +79,54 @@ def 'action：the child Nu review invocation remains grouped across lines' [] {
     'The multiline DeepSeek invocation must be grouped for Nushell parsing.'
   assert ($action | str contains "              --comment $env.COMMENT_BODY_INPUT\n          )")
     'The grouped invocation must close after its final argument.'
+}
+
+@test
+def 'action passes recovery opt-in through its real child review invocation' [] {
+  let event = mktemp -d | path join 'event.json'
+  {pull_request: {number: 1}} | to json --raw | save $event
+  let script = open action.yaml | get runs.steps.1.run
+  let fixture_env = {
+    PATH: ($env.PATH | prepend ($nu.current-exe | path dirname))
+    GITHUB_ACTION_PATH: $env.PWD
+    GITHUB_ACTIONS: 'true'
+    GITHUB_EVENT_NAME: 'pull_request'
+    GITHUB_EVENT_PATH: $event
+    ACTIVE_FINGERPRINTS_INPUT: '[]'
+    ALLOWED_ASSOCIATIONS_INPUT: ''
+    BASE_URL_INPUT: 'https://api.deepseek.com'
+    CHAT_TOKEN_INPUT: 'synthetic-direct-token'
+    EXCLUDE_PATTERNS_INPUT: ''
+    EXPECTED_BASE_SHA_INPUT: 'invalid'
+    EXPECTED_HEAD_SHA_INPUT: 'invalid'
+    GH_TOKEN_INPUT: ''
+    INCLUDE_PATTERNS_INPUT: ''
+    INFISTAR_BASE_URL_INPUT: 'https://infistar.cc/v1'
+    INFISTAR_MODEL_INPUT: 'synthetic-model'
+    INFISTAR_TOKEN_INPUT: 'synthetic-infistar-token'
+    MAX_LENGTH_INPUT: '0'
+    MODEL_INPUT: 'deepseek-v4-flash'
+    PROVIDER_INPUT: 'infistar'
+    RECONCILE_ONLY_INPUT: 'false'
+    REPO_INPUT: 'example/review'
+    REQUEST_TIMEOUT_INPUT: '0sec'
+    SYS_PROMPT_INPUT: ''
+    TEMPERATURE_INPUT: ''
+    USER_PROMPT_INPUT: ''
+    WATCH_MENTION: ''
+  }
+  # Invalid timeout and refs halt before any provider or GitHub requests.
+  let enabled = with-env ($fixture_env | insert INFISTAR_RECOVERY_INPUT 'true') {
+    ^$nu.current-exe -n -c $script | complete
+  }
+  let disabled = with-env ($fixture_env | insert INFISTAR_RECOVERY_INPUT 'false' | update CHAT_TOKEN_INPUT '') {
+    ^$nu.current-exe -n -c $script | complete
+  }
+  rm -rf ($event | path dirname)
+  assert ($enabled.exit_code != 0)
+  assert ($enabled.stderr | str contains 'InfiStar recovery requires a positive request timeout.')
+  assert ($disabled.exit_code != 0)
+  assert ($disabled.stderr | str contains 'Immutable review requires both full lowercase expected commit SHAs.')
 }
 
 @test

@@ -215,12 +215,13 @@ runs:
           '
           exit 0
         }
+        # Preserve double quotes around string literals inside the child script.
         ^nu -I ($env.GITHUB_ACTION_PATH | path join nu) -c '
           use review.nu *
           (
             deepseek-review $env.CHAT_TOKEN_INPUT
               --provider $env.PROVIDER_INPUT
-              --infistar-recovery=($env.INFISTAR_RECOVERY_INPUT == 'true')
+              --infistar-recovery=($env.INFISTAR_RECOVERY_INPUT == "true")
               --infistar-token $env.INFISTAR_TOKEN_INPUT
               --infistar-model $env.INFISTAR_MODEL_INPUT
               --infistar-base-url $env.INFISTAR_BASE_URL_INPUT
