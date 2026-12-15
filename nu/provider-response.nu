@@ -43,8 +43,16 @@ export def request-provider-review [
           let body = $in
           { status: $meta.http_response.status?, headers: $meta.http_response.headers?, body: $body }
         }
-  } catch {
-    return (failure 'transport' null null 'unknown')
+  } catch {|err|
+    # Nushell provides structured I/O codes. Unclassified errors, including
+    # invalid TLS, DNS configuration and truncated bodies, remain terminal.
+    let retryable = $err.details.code? in [
+      'nu::shell::io::timed_out'
+      'nu::shell::io::connection_reset'
+      'nu::shell::io::connection_aborted'
+      'nu::shell::io::connection_refused'
+    ]
+    return (failure 'transport' null null 'unknown' | insert retryable_transport $retryable)
   }
   let status = $http.status
   if (($status | describe) != 'int') or ($status < 100) or ($status > 599) {
@@ -88,4 +96,32 @@ export def request-provider-review [
   if ($reasoning != null) and (($reasoning | describe) != 'string') { return (failure 'response_shape' $status $request_ref $kind) }
   { ok: true, response: $parsed, review: $review, message: $message,
     diagnostic: { stage: 'complete', http_status: $status, request_ref: $request_ref, envelope: $kind } }
+}
+
+def transient-provider-failure [outcome: record] {
+  if $outcome.ok { return false }
+  let diagnostic = $outcome.diagnostic
+  match $diagnostic.stage {
+    'http_status' => { $diagnostic.http_status in [408 429 500 502 503 504] }
+    'transport' => { $outcome.retryable_transport? == true }
+    _ => { false }
+  }
+}
+
+# Only request/response transport is retried. The selected response leaves this
+# function once, before findings validation, publication or reconciliation.
+export def request-infistar-with-recovery [attempt: closure, wait: closure] {
+  let first = do $attempt 'infistar'
+  if not (transient-provider-failure $first) { return { provider: 'infistar', outcome: $first } }
+
+  print 'InfiStar attempt 1 failed transiently; retrying after 30s. Safe diagnostics:'
+  $first.diagnostic | to json --raw | print
+  do $wait 30sec
+
+  let second = do $attempt 'infistar'
+  if not (transient-provider-failure $second) { return { provider: 'infistar', outcome: $second } }
+
+  print 'InfiStar attempt 2 failed transiently; attempting direct DeepSeek once. Safe diagnostics:'
+  $second.diagnostic | to json --raw | print
+  { provider: 'deepseek', outcome: (do $attempt 'deepseek') }
 }

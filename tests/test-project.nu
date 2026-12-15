@@ -60,7 +60,10 @@ def 'action：required inputs and branding stay declared' [] {
   assert equal $action.inputs.chat-token.required false
   assert equal $action.inputs.infistar-token.required false
   let step_env = $action.runs.steps.1.env
-  assert ($step_env.CHAT_TOKEN_INPUT | str contains "inputs.provider == 'deepseek' && inputs.chat-token")
+  assert equal $action.inputs.infistar-recovery.default 'false'
+  assert ($step_env.CHAT_TOKEN_INPUT | str contains "inputs.provider == 'deepseek' || (inputs.provider == 'infistar' && inputs.infistar-recovery == 'true')")
+  assert ($step_env.CHAT_TOKEN_INPUT | str contains "&& inputs.chat-token")
+  assert ($action.runs.steps.1.run | str contains "--infistar-recovery=($env.INFISTAR_RECOVERY_INPUT == 'true')")
   assert ($step_env.INFISTAR_TOKEN_INPUT | str contains "inputs.provider == 'infistar' && inputs.infistar-token")
   # `runs.using` must stay composite: the shell steps below assume it.
   assert equal $action.runs.using 'composite'

@@ -28,8 +28,8 @@
 use std-rfc/kv *
 use diff.nu [get-diff, apply-file-filters]
 use review-proof.nu [expected-review-binding, fetch-immutable-review-source, read-review-binding, immutable-review-evidence]
-use provider-response.nu [request-provider-review]
-use provider-route.nu [select-review-route, review-provider-payload]
+use provider-response.nu [request-provider-review, request-infistar-with-recovery]
+use provider-route.nu [direct-recovery-route, select-review-route, review-provider-payload]
 use review-threads.nu [parse-machine-findings, reconcile-machine-review-threads, serialize-active-fingerprints]
 use common.nu [
   ECODE, NO_TOKEN_TIP, hr-line, is-installed, windows?, mac?,
@@ -147,6 +147,7 @@ export def --env deepseek-review [
   --comment: string,       # Additional comment text from a PR comment mention trigger
   --request-timeout(-R): duration, # Max time to wait for a single DeepSeek API response before failing; default 15min
   --provider: string = 'deepseek', # Provider selected by the trusted action configuration
+  --infistar-recovery,
   --infistar-token: string = '',
   --infistar-model: string = '',
   --infistar-base-url: string = 'https://infistar.cc/v1',
@@ -158,6 +159,12 @@ export def --env deepseek-review [
   let local_repo = $env.PWD
   let write_file = ($output | is-not-empty)
   let is_action = ($env.GITHUB_ACTIONS? == 'true')
+  let fallback = if $infistar_recovery {
+    if not $is_action or $provider != 'infistar' {
+      error make { msg: 'InfiStar recovery requires an InfiStar machine review.' }
+    }
+    direct-recovery-route $token $infistar_token
+  } else { null }
   let token = $token | default $env.CHAT_TOKEN?
   let repo = $repo | default $env.DEFAULT_GITHUB_REPO?
   let stream = if $is_action or $write_file { false } else { true }
@@ -175,7 +182,12 @@ export def --env deepseek-review [
   # temperature is only set when explicitly specified via flag / TEMPERATURE env / config.yml,
   # otherwise the payload omits the field and the provider's default applies
   let temperature = try { $temperature | default $env.TEMPERATURE? | into float } catch { null }
-  let request_timeout = $request_timeout | default $DEFAULT_OPTIONS.REQUEST_TIMEOUT
+  let configured_timeout = $request_timeout | default $DEFAULT_OPTIONS.REQUEST_TIMEOUT
+  # Three requests and one pause must fit inside the consumer review job.
+  let request_timeout = if $infistar_recovery and $configured_timeout > 5min { 5min } else { $configured_timeout }
+  if $infistar_recovery and $request_timeout <= 0sec {
+    error make { msg: 'InfiStar recovery requires a positive request timeout.' }
+  }
   # Determine output mode
   let output_mode = if $is_action { 'action' } else if ($output | is-not-empty) { 'file' } else { 'console' }
 
@@ -271,7 +283,21 @@ export def --env deepseek-review [
   }
 
   let request_start = date now
-  let outcome = request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop=($provider == 'infistar')
+  let selected = if $infistar_recovery {
+    request-infistar-with-recovery {|target|
+      if $target == 'infistar' {
+        request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop
+      } else {
+        let direct_payload = review-provider-payload deepseek $fallback.model false $sys_prompt $user_content $temperature --machine
+        let direct_headers = { Authorization: $'Bearer ($fallback.token)' }
+        request-provider-review $fallback.url $direct_headers $direct_payload $request_timeout --require-stop
+      }
+    } {|delay| sleep $delay }
+  } else {
+    { provider: $provider, outcome: (request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop=($provider == 'infistar')) }
+  }
+  let provider = $selected.provider
+  let outcome = $selected.outcome
   if not $outcome.ok {
     if $outcome.diagnostic.stage == 'transport' {
       print $'Review API request failed or timed out via ($provider); safe diagnostics:'
@@ -282,7 +308,7 @@ export def --env deepseek-review [
     exit $ECODE.SERVER_ERROR
   }
   let elapsed = (date now) - $request_start
-  print $'Received valid review response after (ansi g)($elapsed)(ansi reset).'
+  print $'Received valid review response via ($provider) after (ansi g)($elapsed)(ansi reset).'
   let response = $outcome.response
   if $debug and not $is_action { print $'(char nl)DeepSeek Model Response:'; hr-line; $response | table -e | print }
   if $debug and $is_action { $outcome.diagnostic | to json --raw | print }
