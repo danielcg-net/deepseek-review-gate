@@ -97,6 +97,10 @@ def split-repo [repo: string] {
 export def parse-graphql-response [response: any] {
   # `http post --full` returns `{ status, headers, body }`; allow direct payloads
   # as well so the boundary is testable without a network call.
+  let status = $response.status?
+  if $status != null and ($status < 200 or $status >= 300) {
+    fail $'GitHub GraphQL request failed with HTTP status ($status).'
+  }
   let body = $response.body? | default $response
   let payload = if (($body | describe) | str starts-with 'string') {
     try { $body | from json } catch { fail 'GitHub GraphQL returned a non-JSON response body.' }
@@ -206,15 +210,18 @@ def finding-body [finding: record] {
 
 def create-review-thread [repo: string, pr_number: int, head_sha: string, finding: record] {
   let url = $'https://api.github.com/repos/($repo)/pulls/($pr_number)/comments'
-  try {
-    http post -e -f -t application/json -H (github-headers) $url {
+  let status = try {
+    http post -e -f --redirect-mode manual -t application/json -H (github-headers) $url {
       body: (finding-body $finding)
       commit_id: $head_sha
       path: $finding.path
       line: $finding.line
       side: 'RIGHT'
-    } | ignore
-  } catch {|err| fail $'Creating machine review thread failed for ($finding.path):($finding.line): ($err.msg? | default $err)' }
+    } | get status
+  } catch { null }
+  if $status == null or $status < 200 or $status >= 300 {
+    fail $'Creating machine review thread failed with HTTP status ($status | default "unavailable").'
+  }
 }
 
 def resolve-thread [thread_id: string] {

@@ -225,7 +225,7 @@ jobs:
 | infistar-token       | String | Separate API token required for the InfiStar route. |
 | infistar-model       | String | Explicit model ID required for the InfiStar route. |
 | infistar-base-url    | String | Optional, `https://infistar.cc/v1` by default. Also accepts `https://infistar.ai/v1`. |
-| infistar-recovery    | String | Optional, `false` by default. Set `true` with InfiStar and a separate direct `chat-token` to enable transient failure recovery. |
+| infistar-recovery    | String | Optional, `false` by default. Set `true` with InfiStar and a separate direct `chat-token` to recover failed InfiStar reviews. |
 | model                | String | Optional, The model used for code review, defaults to `deepseek-v4-flash`                                                                                             |
 | base-url             | String | Optional, DeepSeek API Base URL, defaults to `https://api.deepseek.com`                                                                                               |
 | max-length           | Int    | Optional, Maximum length (Unicode width) of the content for review. If the content exceeds this value, legacy direct review skips and InfiStar fails. Default `0` means no limit. |
@@ -391,6 +391,6 @@ Licensed under:
 
 ## Provider response failures
 
-The non-streaming review path checks the HTTP status before accepting review content, rejects error/empty/malformed responses, and bounds response bodies to 8MiB. Failures remain nonzero and include only a fixed stage/envelope, HTTP status when available and an optional fingerprint of a validated request reference. Raw provider bodies, exception details and credentials are not failure diagnostics. In GitHub Actions, debug mode also redacts diffs, prompts and response content. Local console/file review output remains available. A missing review never counts as a clean review; the action does not automatically retry or change models.
+The non-streaming review path checks the HTTP status before accepting review content, rejects error/empty/malformed responses, and bounds response bodies to 8MiB. Failures remain nonzero and include only a fixed stage/envelope, HTTP status when available and an optional fingerprint of a validated request reference. Raw provider bodies, exception details and credentials are not failure diagnostics. In GitHub Actions, debug mode also redacts diffs, prompts and response content. Local console/file review output remains available. A missing review never counts as a clean review. Retry and provider fallback require the opt-in InfiStar settings.
 
 Direct DeepSeek machine reviews request `response_format: {"type":"json_object"}` alongside the JSON prompt, following [DeepSeek's JSON output contract](https://api-docs.deepseek.com/guides/json_mode/). The response still must pass strict JSON and findings validation before any thread reconciliation or successful action output. Invalid machine content exits nonzero with a `machine_review` diagnostic and no raw parser context. Providers that reject JSON output fail closed; console streaming and Markdown file reviews keep their existing request formats.
