@@ -130,6 +130,15 @@ def 'action passes recovery opt-in through its real child review invocation' [] 
 }
 
 @test
+def 'composite action recovers InfiStar HTTP 402 and publishes immutable proof once' [] {
+  let script = mktemp
+  open action.yaml | get runs.steps.1.run | save --force $script
+  let result = ^node tests/resources/action-recovery-fixture.mjs $nu.current-exe $script | complete
+  rm $script
+  assert equal $result.exit_code 0 ($result.stderr | default '')
+}
+
+@test
 def 'meta：the action tag matches the package version' [] {
   # `make-release` tags with `actionVer` and derives the floating major tag from
   # it, so a mismatch here ships a release under the wrong tag.

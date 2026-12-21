@@ -304,13 +304,15 @@ def 'Transient recovery waits exactly once and selects exactly one response' [] 
 }
 
 @test
-def 'Permanent errors and successful provider responses never trigger fallback' [] {
+def 'Non-transient provider failures skip the wait and reach direct DeepSeek once' [] {
   let ctx = $in
   let unavailable = outcome-failure 'http_status' 503
+  let valid = {ok: true, findings: []}
   let terminal_outcomes = [
     (outcome-failure http_status 307)
     (outcome-failure http_status 400)
     (outcome-failure http_status 401)
+    (outcome-failure http_status 402)
     (outcome-failure http_status 403)
     (outcome-failure http_status 501)
     (outcome-failure transport null)
@@ -318,16 +320,15 @@ def 'Permanent errors and successful provider responses never trigger fallback' 
     (outcome-failure incomplete_completion 200)
     (outcome-failure response_shape 200)
     (outcome-failure body_limit 503)
-    {ok: true, review: 'invalid machine JSON'}
-    {ok: true, review: '{"findings":[{"severity":"warning","path":"example.js","line":1,"rule":"missing-check","message":"Add validation."}]}'}
+    (outcome-failure machine_review 200)
   ]
   for terminal in $terminal_outcomes {
-    let first = simulate-recovery $ctx.dir [$terminal]
-    assert equal $first.calls [infistar]
-    assert equal $first.result {provider: infistar, outcome: $terminal}
-    let second = simulate-recovery $ctx.dir [$unavailable $terminal]
-    assert equal $second.calls [infistar '30sec' infistar]
-    assert equal $second.result {provider: infistar, outcome: $terminal}
+    let first = simulate-recovery $ctx.dir [$terminal $valid]
+    assert equal $first.calls [infistar deepseek]
+    assert equal $first.result {provider: deepseek, outcome: $valid}
+    let second = simulate-recovery $ctx.dir [$unavailable $terminal $valid]
+    assert equal $second.calls [infistar '30sec' infistar deepseek]
+    assert equal $second.result {provider: deepseek, outcome: $valid}
   }
 }
 

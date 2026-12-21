@@ -35,7 +35,7 @@ inputs:
   infistar-recovery:
     required: false
     default: 'false'
-    description: 'Opt in to one delayed InfiStar retry and one direct DeepSeek recovery request for repeated transient failures.'
+    description: 'Opt in to one delayed retry for transient InfiStar failures and one direct DeepSeek request if InfiStar cannot complete the review.'
   max-length:
     default: 0
     required: false

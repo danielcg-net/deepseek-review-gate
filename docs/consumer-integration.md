@@ -137,22 +137,23 @@ keep the InfiStar inputs and add the separate direct DeepSeek credential:
 
 The action waits 30 seconds and retries InfiStar once on HTTP 408, 429, 500,
 502, 503, or 504 or on a typed transport timeout, connection reset, connection
-abort, or refused connection. If the second attempt also fails transiently,
-it sends the same prompt and complete selected diff to `deepseek-v4-pro` at
+abort, or refused connection. For other provider failures, including HTTP 402
+and invalid machine reviews, it skips the retry. If InfiStar still has no
+valid review, the action sends the same prompt and complete selected diff to `deepseek-v4-pro` at
 `https://api.deepseek.com/chat/completions` once. The direct request uses only
 `chat-token` and ignores the legacy model and URL overrides. InfiStar uses
-only `infistar-token` on its approved host. Redirects fail closed.
+only `infistar-token` on its approved host. Provider requests reject redirects.
 
 Each recovery-mode request is capped at the lesser of `request-timeout` and
 five minutes, for at most 15 minutes and 30 seconds of provider request and
 wait time per invocation. Budget additional job time for setup and GitHub
-operations. Authentication, invalid configuration, incomplete or malformed
-reviews, and publication failures are terminal. A valid review with findings
-follows the normal finding policy. The action parses and reconciles only one
-selected review, preserves immutable evidence, and reports the selected
-provider and sanitized retry diagnostics in the action log. Exhausted recovery
-fails the step without producing review outputs. Apply these inputs to provider
-review steps only. Keep reconcile-only steps separate.
+operations. A valid review with findings follows the normal finding policy.
+The action reconciles the selected review once, preserves immutable evidence,
+and reports the selected provider and sanitized failure diagnostics in the
+action log. Invalid configuration, unavailable review evidence, publication
+failure, or an unsuccessful direct request fails the step without review
+outputs. Apply these inputs to provider review steps only. Keep reconcile-only
+steps separate.
 
 To return to direct DeepSeek, remove the InfiStar inputs and omit `provider`
 (or set `provider: deepseek`). Supply `chat-token` from `DEEPSEEK_API_KEY`.

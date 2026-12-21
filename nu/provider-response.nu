@@ -108,20 +108,20 @@ def transient-provider-failure [outcome: record] {
   }
 }
 
-# Only request/response transport is retried. The selected response leaves this
-# function once, before findings validation, publication or reconciliation.
+# Only transient provider failures get a delayed retry. Each attempt includes
+# findings validation, while proof and publication run after provider selection.
 export def request-infistar-with-recovery [attempt: closure, wait: closure] {
   let first = do $attempt 'infistar'
-  if not (transient-provider-failure $first) { return { provider: 'infistar', outcome: $first } }
+  let outcome = if (transient-provider-failure $first) {
+    print 'InfiStar attempt 1 failed transiently; retrying after 30s. Safe diagnostics:'
+    $first.diagnostic | to json --raw | print
+    do $wait 30sec
+    do $attempt 'infistar'
+  } else { $first }
 
-  print 'InfiStar attempt 1 failed transiently; retrying after 30s. Safe diagnostics:'
-  $first.diagnostic | to json --raw | print
-  do $wait 30sec
+  if $outcome.ok { return { provider: 'infistar', outcome: $outcome } }
 
-  let second = do $attempt 'infistar'
-  if not (transient-provider-failure $second) { return { provider: 'infistar', outcome: $second } }
-
-  print 'InfiStar attempt 2 failed transiently; attempting direct DeepSeek once. Safe diagnostics:'
-  $second.diagnostic | to json --raw | print
+  print 'InfiStar did not complete the review; attempting direct DeepSeek once. Safe diagnostics:'
+  $outcome.diagnostic | to json --raw | print
   { provider: 'deepseek', outcome: (do $attempt 'deepseek') }
 }

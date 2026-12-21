@@ -123,6 +123,16 @@ const DEFAULT_OPTIONS = {
   REQUEST_TIMEOUT: 15min,
 }
 
+# Discard parser errors as data so Nushell never prints private review excerpts.
+def validate-machine-review [outcome: record] {
+  if not $outcome.ok { return $outcome }
+  let machine = try { { findings: (parse-machine-findings $outcome.review) } } catch { null }
+  if $machine == null {
+    return { ok: false, diagnostic: ($outcome.diagnostic | update stage 'machine_review') }
+  }
+  $outcome | insert findings $machine.findings
+}
+
 # Use DeepSeek AI to review code changes locally or in GitHub Actions
 export def --env deepseek-review [
   token?: string,           # Your DeepSeek API token, fallback to CHAT_TOKEN env var
@@ -285,25 +295,28 @@ export def --env deepseek-review [
   let request_start = date now
   let selected = if $infistar_recovery {
     request-infistar-with-recovery {|target|
-      if $target == 'infistar' {
+      let outcome = if $target == 'infistar' {
         request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop
       } else {
         let direct_payload = review-provider-payload deepseek $fallback.model false $sys_prompt $user_content $temperature --machine
         let direct_headers = { Authorization: $'Bearer ($fallback.token)' }
         request-provider-review $fallback.url $direct_headers $direct_payload $request_timeout --require-stop
       }
+      validate-machine-review $outcome
     } {|delay| sleep $delay }
   } else {
-    { provider: $provider, outcome: (request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop=($provider == 'infistar')) }
+    let response = request-provider-review $url $CHAT_HEADER $payload $request_timeout --require-stop=($provider == 'infistar')
+    { provider: $provider, outcome: (if $is_action { validate-machine-review $response } else { $response }) }
   }
   let provider = $selected.provider
   let outcome = $selected.outcome
   if not $outcome.ok {
-    if $outcome.diagnostic.stage == 'transport' {
-      print $'Review API request failed or timed out via ($provider); safe diagnostics:'
-    } else {
-      print $'Review response rejected via ($provider); safe diagnostics:'
+    let problem = match $outcome.diagnostic.stage {
+      'transport' => 'Review API request failed or timed out'
+      'machine_review' => 'Machine review rejected'
+      _ => 'Review response rejected'
     }
+    print $'($problem) via ($provider); safe diagnostics:'
     $outcome.diagnostic | to json --raw | print
     exit $ECODE.SERVER_ERROR
   }
@@ -320,15 +333,7 @@ export def --env deepseek-review [
 
   match $output_mode {
     'action' => {
-      # Never raise inside catch: Nu chains the original parser error, including
-      # private response excerpts. Discard it as data before emitting diagnostics.
-      let machine = try { { findings: (parse-machine-findings $review) } } catch { null }
-      if $machine == null {
-        print $'Machine review rejected via ($provider); safe diagnostics:'
-        $outcome.diagnostic | update stage 'machine_review' | to json --raw | print
-        exit $ECODE.SERVER_ERROR
-      }
-      let findings = $machine.findings
+      let findings = $outcome.findings
       let fingerprints = $findings | get fingerprint
       let reconcile = ($env.RECONCILE_THREADS_INPUT? | default 'true') == 'true'
       if $reconcile {
@@ -337,12 +342,14 @@ export def --env deepseek-review [
         reconcile-machine-review-threads $repo ($pr_number | into int) $fingerprints $findings --expected-binding $binding
       }
       if ($env.GITHUB_OUTPUT? | is-not-empty) {
-        $'finding-fingerprints=(serialize-active-fingerprints $fingerprints)' | save --append $env.GITHUB_OUTPUT
-        if $immutable_source != null {
+        let outputs = [$'finding-fingerprints=(serialize-active-fingerprints $fingerprints)']
+        let outputs = if $immutable_source != null {
           read-review-binding $binding | ignore
           let evidence = immutable-review-evidence $immutable_source.binding $immutable_source.content $content ($include | default '') ($exclude | default '') 'reviewed'
-          $'(char nl)review-evidence=($evidence | to json --raw)(char nl)' | save --append $env.GITHUB_OUTPUT
-        }
+          $outputs | append $'review-evidence=($evidence | to json --raw)'
+        } else { $outputs }
+        let serialized = $outputs | str join (char nl)
+        $'($serialized)(char nl)' | save --append $env.GITHUB_OUTPUT
       }
       print $'✅ Code review finished！PR (ansi g)#($pr_number)(ansi reset) findings were reconciled as machine review threads.'
     }
